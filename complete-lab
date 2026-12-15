@@ -1,0 +1,585 @@
+Lab 19: Setting Up Multi-Stage Pipelines
+Lab Objectives
+By the end of this lab, you will be able to:
+
+Understand the concept and benefits of multi-stage CI/CD pipelines
+Create complex multi-stage workflows using Drone CI
+Configure sequential and parallel task execution
+Implement automated testing and deployment stages with conditional triggers
+Monitor, interpret, and troubleshoot multi-stage pipeline executions using the Drone UI and CLI
+Prerequisites
+Before starting this lab, you should have:
+
+Basic understanding of CI/CD concepts
+Familiarity with YAML syntax
+Knowledge of Git version control
+Basic Linux command line experience
+Understanding of Docker containers (helpful but not required)
+A free GitHub account (you will push a repository to GitHub during this lab)
+Lab Environment
+Al Nafi provides Linux-based cloud machines for this lab. Simply click Start Lab to access your dedicated Linux machine. The provided machine is bare metal with no pre-installed tools, so you will install all required tools during the lab exercises.
+
+Required install commands (run these in Task 1):
+
+sudo apt update && sudo apt upgrade -y
+sudo apt install -y curl wget git docker.io docker-compose
+Task 1: Environment Setup and Drone CI Installation
+Subtask 1.1: Update System and Install Dependencies
+# Update the system packages
+sudo apt update && sudo apt upgrade -y
+
+# Install required dependencies
+sudo apt install -y curl wget git docker.io docker-compose
+
+# Start and enable Docker service
+sudo systemctl start docker
+sudo systemctl enable docker
+
+# Add current user to docker group
+sudo usermod -aG docker $USER
+
+# Apply group changes (logout and login, or use newgrp)
+newgrp docker
+
+# Verify Docker installation
+docker --version
+docker-compose --version
+Deliverable: docker --version and docker-compose --version both print version numbers with no errors.
+
+Subtask 1.2: Install Drone CI Server (GitHub-backed)
+Drone CI needs an OAuth application on GitHub to authenticate your repository. Before running the containers, create one:
+
+In a browser, go to GitHub > Settings > Developer settings > OAuth Apps > New OAuth App.
+Set Homepage URL to http://<YOUR_SERVER_IP>:8080.
+Set Authorization callback URL to http://<YOUR_SERVER_IP>:8080/login.
+Register the application and copy the generated Client ID and Client Secret.
+Now set up Drone server and runner with Docker Compose:
+
+# Create a directory for Drone configuration
+mkdir -p ~/drone-lab
+cd ~/drone-lab
+
+# Create Docker Compose file for Drone server
+cat > docker-compose.yml << 'EOF'
+version: '3.8'
+
+services:
+  drone-server:
+    image: drone/drone:2
+    container_name: drone-server
+    ports:
+      - "8080:80"
+    volumes:
+      - drone-data:/data
+    environment:
+      - DRONE_GITHUB_CLIENT_ID=your-github-client-id
+      - DRONE_GITHUB_CLIENT_SECRET=your-github-client-secret
+      - DRONE_RPC_SECRET=super-duper-secret
+      - DRONE_SERVER_HOST=YOUR_SERVER_IP:8080
+      - DRONE_SERVER_PROTO=http
+      - DRONE_USER_CREATE=username:YOUR_GITHUB_USERNAME,admin:true
+    restart: unless-stopped
+
+  drone-runner:
+    image: drone/drone-runner-docker:1
+    container_name: drone-runner
+    ports:
+      - "3000:3000"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      - DRONE_RPC_PROTO=http
+      - DRONE_RPC_HOST=drone-server
+      - DRONE_RPC_SECRET=super-duper-secret
+      - DRONE_RUNNER_CAPACITY=2
+      - DRONE_RUNNER_NAME=docker-runner
+    depends_on:
+      - drone-server
+    restart: unless-stopped
+
+volumes:
+  drone-data:
+EOF
+Replace your-github-client-id, your-github-client-secret, YOUR_SERVER_IP, and YOUR_GITHUB_USERNAME with your real values, then start the stack:
+
+docker-compose up -d
+sleep 30
+docker-compose ps
+Deliverable: docker-compose ps shows drone-server and drone-runner both in state Up. Visiting http://YOUR_SERVER_IP:8080 in a browser shows the Drone login page, and logging in with GitHub redirects you to the Drone dashboard listing your repositories.
+
+Subtask 1.3: Create Sample Application
+# Create project directory
+mkdir -p ~/sample-app
+cd ~/sample-app
+
+# Initialize Git repository
+git init
+
+# Create package.json
+cat > package.json << 'EOF'
+{
+  "name": "sample-multi-stage-app",
+  "version": "1.0.0",
+  "description": "Sample application for multi-stage pipeline demo",
+  "main": "app.js",
+  "scripts": {
+    "start": "node app.js",
+    "test": "jest",
+    "lint": "eslint .",
+    "build": "echo 'Building application...' && mkdir -p dist && cp *.js dist/"
+  },
+  "dependencies": {
+    "express": "^4.18.2"
+  },
+  "devDependencies": {
+    "jest": "^29.5.0",
+    "eslint": "^8.40.0",
+    "supertest": "^6.3.3"
+  }
+}
+EOF
+
+# Create main application file
+cat > app.js << 'EOF'
+const express = require('express');
+const app = express();
+const port = process.env.PORT || 3000;
+
+app.get('/', (req, res) => {
+  res.json({
+    message: 'Hello from Multi-Stage Pipeline!',
+    version: '1.0.0',
+    timestamp: new Date().toISOString()
+  });
+});
+
+app.get('/health', (req, res) => {
+  res.json({ status: 'healthy', uptime: process.uptime() });
+});
+
+if (require.main === module) {
+  app.listen(port, () => {
+    console.log(`Server running on port ${port}`);
+  });
+}
+
+module.exports = app;
+EOF
+
+# Create test file
+cat > app.test.js << 'EOF'
+const request = require('supertest');
+const app = require('./app');
+
+describe('GET /', () => {
+  it('should return welcome message', async () => {
+    const res = await request(app).get('/');
+    expect(res.statusCode).toBe(200);
+    expect(res.body.message).toBe('Hello from Multi-Stage Pipeline!');
+  });
+});
+
+describe('GET /health', () => {
+  it('should return health status', async () => {
+    const res = await request(app).get('/health');
+    expect(res.statusCode).toBe(200);
+    expect(res.body.status).toBe('healthy');
+  });
+});
+EOF
+
+# Create ESLint configuration
+cat > .eslintrc.js << 'EOF'
+module.exports = {
+  env: {
+    node: true,
+    es2021: true,
+    jest: true
+  },
+  extends: 'eslint:recommended',
+  parserOptions: {
+    ecmaVersion: 12,
+    sourceType: 'module'
+  },
+  rules: {
+    'no-console': 'off',
+    'no-unused-vars': 'warn'
+  }
+};
+EOF
+
+# Create Dockerfile
+cat > Dockerfile << 'EOF'
+FROM node:18-alpine
+
+WORKDIR /app
+
+COPY package*.json ./
+RUN npm install
+
+COPY . .
+
+EXPOSE 3000
+
+CMD ["npm", "start"]
+EOF
+
+npm install
+Deliverable: Running npm test locally shows two passing tests, and npm run lint completes without errors.
+
+Task 2: Design Multi-Stage Pipeline Configurations
+Drone reads exactly one pipeline file per repository build, and that file must be named .drone.yml at the repository root (a single .drone.yml file can, however, define multiple kind: pipeline documents separated by ---, which Drone will run as related pipelines for the same commit). Because of this, in this lab we build up our understanding through three separate, purpose-built branches, each with its own .drone.yml, rather than three simultaneously active files. This mirrors how teams actually evolve a pipeline over time and lets you compare sequential-only, parallel, and conditional designs as isolated, testable configurations.
+
+Subtask 2.1: Sequential Pipeline (branch: sequential-pipeline)
+cd ~/sample-app
+git checkout -b sequential-pipeline
+
+cat > .drone.yml << 'EOF'
+kind: pipeline
+type: docker
+name: sequential-pipeline
+
+steps:
+  - name: setup-environment
+    image: alpine:latest
+    commands:
+      - echo "Step 1: Setting up environment..."
+      - date
+
+  - name: install-dependencies
+    image: node:18-alpine
+    commands:
+      - echo "Step 2: Installing dependencies..."
+      - npm install
+    depends_on:
+      - setup-environment
+
+  - name: code-analysis
+    image: node:18-alpine
+    commands:
+      - echo "Step 3: Running code analysis..."
+      - npm run lint
+    depends_on:
+      - install-dependencies
+
+  - name: unit-tests
+    image: node:18-alpine
+    commands:
+      - echo "Step 4: Running unit tests..."
+      - npm test
+    depends_on:
+      - code-analysis
+
+  - name: build-application
+    image: node:18-alpine
+    commands:
+      - echo "Step 5: Building application..."
+      - npm run build
+    depends_on:
+      - unit-tests
+
+  - name: package-application
+    image: alpine:latest
+    commands:
+      - echo "Step 6: Packaging application..."
+      - tar -czf app-package.tar.gz dist/
+    depends_on:
+      - build-application
+
+trigger:
+  branch:
+    - sequential-pipeline
+  event:
+    - push
+EOF
+
+git add .
+git commit -m "Add sequential multi-stage pipeline"
+Deliverable: The sequential-pipeline branch contains a .drone.yml file with six steps, each depending only on the immediately preceding step, forming a strict chain.
+
+Subtask 2.2: Parallel Pipeline (branch: parallel-pipeline)
+git checkout main
+git checkout -b parallel-pipeline
+
+cat > .drone.yml << 'EOF'
+kind: pipeline
+type: docker
+name: parallel-pipeline
+
+steps:
+  - name: setup
+    image: alpine:latest
+    commands:
+      - echo "Initial setup started"
+      - date
+
+  - name: unit-tests
+    image: node:18-alpine
+    commands:
+      - npm install
+      - npm test
+    depends_on:
+      - setup
+
+  - name: integration-tests
+    image: node:18-alpine
+    commands:
+      - npm install
+      - echo "Simulating integration tests"
+      - sleep 3
+      - echo "Integration tests completed"
+    depends_on:
+      - setup
+
+  - name: security-scan
+    image: node:18-alpine
+    commands:
+      - npm install
+      - npm audit --audit-level moderate || true
+      - echo "Security scan completed"
+    depends_on:
+      - setup
+
+  - name: code-quality
+    image: node:18-alpine
+    commands:
+      - npm install
+      - npm run lint
+    depends_on:
+      - setup
+
+  - name: build
+    image: node:18-alpine
+    commands:
+      - npm install
+      - npm run build
+      - echo "Build completed"
+    depends_on:
+      - unit-tests
+      - integration-tests
+      - security-scan
+      - code-quality
+
+  - name: deploy-staging
+    image: alpine:latest
+    commands:
+      - echo "Deploying to staging"
+      - sleep 2
+      - echo "Staging deployment completed"
+    depends_on:
+      - build
+
+trigger:
+  branch:
+    - parallel-pipeline
+  event:
+    - push
+EOF
+
+git add .
+git commit -m "Add parallel multi-stage pipeline"
+Deliverable: The parallel-pipeline branch contains a .drone.yml where unit-tests, integration-tests, security-scan, and code-quality all list setup as their only dependency, meaning Drone will schedule them to run concurrently once setup finishes.
+
+Task 3: Conditional Execution, Pushing to GitHub, and Running Real Builds
+Subtask 3.1: Conditional Pipeline (branch: conditional-pipeline)
+git checkout main
+git checkout -b conditional-pipeline
+
+cat > .drone.yml << 'EOF'
+kind: pipeline
+type: docker
+name: conditional-execution
+
+steps:
+  - name: setup
+    image: alpine:latest
+    commands:
+      - echo "Setup step - always runs"
+      - echo "Branch is ${DRONE_BRANCH}"
+      - echo "Event is ${DRONE_EVENT}"
+
+  - name: feature-validation
+    image: node:18-alpine
+    commands:
+      - echo "Running feature branch validation..."
+      - npm install
+      - npm run lint
+      - npm test
+    depends_on:
+      - setup
+    when:
+      branch:
+        - feature/*
+
+  - name: integration-deployment
+    image: alpine:latest
+    commands:
+      - echo "Deploying to integration environment..."
+      - echo "Integration deployment completed"
+    depends_on:
+      - setup
+    when:
+      branch:
+        - develop
+      event:
+        - push
+
+  - name: production-preparation
+    image: alpine:latest
+    commands:
+      - echo "Preparing for production deployment..."
+      - echo "Production preparation completed"
+    depends_on:
+      - setup
+    when:
+      branch:
+        - main
+      event:
+        - push
+
+  - name: pr-validation
+    image: node:18-alpine
+    commands:
+      - echo "Running pull request validation..."
+      - npm install
+      - npm run lint
+      - npm test
+      - echo "Pull request validation completed"
+    depends_on:
+      - setup
+    when:
+      event:
+        - pull_request
+
+  - name: notify-completion
+    image: alpine:latest
+    commands:
+      - echo "Pipeline finished for branch ${DRONE_BRANCH}, event ${DRONE_EVENT}"
+    depends_on:
+      - feature-validation
+      - integration-deployment
+      - production-preparation
+      - pr-validation
+
+trigger:
+  branch:
+    - main
+    - develop
+    - feature/*
+    - conditional-pipeline
+  event:
+    - push
+    - pull_request
+EOF
+
+git add .
+git commit -m "Add conditional multi-stage pipeline"
+Note the notify-completion step depends on all four conditional steps, but Drone only requires that steps which actually run (based on when filters) succeed; skipped steps do not block downstream steps from starting.
+
+Deliverable: The conditional-pipeline branch contains a .drone.yml with steps gated by branch and event filters, plus a final notify-completion step that always summarizes the run.
+
+Subtask 3.2: Push the Repository to GitHub and Activate Drone
+# Create a new repository on GitHub first (via the web UI), named sample-multi-stage-app,
+# then add it as a remote:
+cd ~/sample-app
+git remote add origin https://github.com/YOUR_GITHUB_USERNAME/sample-multi-stage-app.git
+
+# Push all three branches
+git push -u origin sequential-pipeline
+git push -u origin parallel-pipeline
+git push -u origin conditional-pipeline
+Now activate the repository in Drone:
+
+Open http://YOUR_SERVER_IP:8080 and log in with GitHub if you are not already logged in.
+Find sample-multi-stage-app in the repository list and click Activate.
+Drone will register a webhook on the GitHub repository automatically; confirm this under GitHub > Settings > Webhooks on your repository, where you should see an entry pointing at your Drone server URL.
+Deliverable: The repository appears in your Drone dashboard as an active repository, and a webhook pointing to your Drone server is visible in the GitHub repository settings.
+
+Subtask 3.3: Trigger and Inspect Real Builds
+Each git push you performed in Subtask 3.2 already triggered a build for its branch (because each branch's .drone.yml trigger includes push). To view the results:
+
+In the Drone UI, click into the sample-multi-stage-app repository. You will see a build list with one row per push, showing the branch name, commit message, and a status icon (yellow spinner = running, green check = success, red X = failure).
+Click the build for the sequential-pipeline branch. You will see the six steps listed top-to-bottom in the order they executed, each with a duration and a green check mark once complete.
+Click the build for the parallel-pipeline branch. Compare the start timestamps of unit-tests, integration-tests, security-scan, and code-quality in the step details panel: they should start within a second or two of each other, confirming concurrent execution, whereas build starts only after the last of those four finishes.
+Click the build for the conditional-pipeline branch. Because this push was a direct branch push (not a feature/* branch, not develop, not main, and not a pull request), only setup and notify-completion should show as executed; feature-validation, integration-deployment, and production-preparation should appear grayed out or marked "skipped".
+To generate a pull-request-triggered build so you can see pr-validation run, create a pull request from conditional-pipeline into main on GitHub. Drone will automatically start a new build for the pull request event; refresh the Drone build list and open the newest build to confirm pr-validation executed while the other conditional steps remain skipped.
+
+You can also inspect builds from the command line using the Drone CLI, which is useful for scripting and for troubleshooting when the UI is not convenient:
+
+# Install the Drone CLI
+curl -L https://github.com/harness/drone-cli/releases/latest/download/drone_linux_amd64.tar.gz | tar zx
+sudo mv drone /usr/local/bin
+drone --version
+
+# Configure the CLI to point at your server
+export DRONE_SERVER=http://YOUR_SERVER_IP:8080
+
+# Get your personal token from the Drone UI:
+# click your avatar (top right) -> "User Settings" -> copy the token shown on that page
+export DRONE_TOKEN=paste-your-token-here
+
+# List recent builds for the repository, most recent first
+drone build ls YOUR_GITHUB_USERNAME/sample-multi-stage-app
+The drone build ls output is a table with columns similar to Number, Status, Event, Branch, and Commit. The Number column is a per-repository incrementing integer (build 1 is your very first activated build, build 2 the next, and so on) â use that number, not the commit hash, to reference a specific build with other CLI commands:
+
+# View the full log of every step in build number 2 (replace 2 with a real number from your list)
+drone log view YOUR_GITHUB_USERNAME/sample-multi-stage-app 2
+This prints the concatenated stdout/stderr of every step in that build, in execution order, prefixed by the step name â the same content shown in the UI's step panels, but in plain text so you can grep it or save it to a file.
+
+Deliverable: You can produce, from the command line, the full log text of at least one real build using drone log view, and you can identify from drone build ls which build number corresponds to the pull-request event you created.
+
+Task 4: Monitor and Troubleshoot Pipeline Executions
+Subtask 4.1: Read Logs and Interpret Failures in the Drone UI
+Intentionally break the pipeline to practice troubleshooting. On the sequential-pipeline branch:
+
+git checkout sequential-pipeline
+
+# Introduce a linting error on purpose
+cat >> app.js << 'EOF'
+const unusedVariable = "this will trigger a lint warning, but let's force a real error"
+function broken( {
+  return true
+}
+EOF
+
+git add .
+git commit -m "Intentionally break syntax to practice troubleshooting"
+git push origin sequential-pipeline
+In the Drone UI, open the new build for sequential-pipeline. You should see:
+
+setup-environment and install-dependencies complete with green checks.
+code-analysis fails with a red X, because ESLint cannot parse the malformed function broken( syntax.
+unit-tests, build-application, and package-application show as skipped or not-run, since they depends_on the failed step and Drone halts the dependency chain at the first failure.
+Click into the failed code-analysis step to expand its log. Look for the ESLint parser error line, which reports a Parsing error with a file name and line/column number pointing at the malformed function broken( line.
+
+Subtask 4.2: Fix the Break and Confirm Recovery
+# Remove the broken code
+git checkout HEAD~1 -- app.js
+git add .
+git commit -m "Revert intentional break, restore working app.js"
+git push origin sequential-pipeline
+Refresh the Drone build list and open the newest build. All six steps should now show green checks, confirming the pipeline recovered once the source error was fixed.
+
+Subtask 4.3: Common Issues and Fixes Reference
+Use this table when future pipelines fail:
+
+Symptom in Drone UI	Likely Cause	Fix
+Build never starts after git push	Webhook not registered, or repository not activated	Re-activate the repository in the Drone UI; check GitHub webhook delivery history for errors
+Step fails immediately with "no such image"	Typo in the image: field, or private image without credentials	Verify the image name and tag; add image_pull_secrets if the image is private
+Step hangs and times out	A foregrounded process never exits (for example npm start without &)	Background long-running processes with & and add an explicit sleep, or use a dedicated service step
+depends_on step is skipped instead of run	The when conditions for that step were not met by the triggering branch/event	Check DRONE_BRANCH and DRONE_EVENT shown in the setup step log against your when block
+Runner shows no logs at all for any build	The drone-runner-docker container is not connected to the server	Run docker-compose logs drone-runner on the server host and confirm the RPC secret matches the server's
+drone log view returns an authentication error	DRONE_TOKEN is missing, expired, or copied incorrectly	Regenerate the token from Drone UI User Settings and re-export DRONE_TOKEN
+Check the runner container logs directly when a build is stuck in a queued state:
+
+docker-compose -f ~/drone-lab/docker-compose.yml logs --tail=50 drone-runner
+Look for lines confirming the runner has registered with the server (polling the remote server); if these lines are absent, the runner cannot reach drone-server, and no builds will ever start regardless of what your .drone.yml contains.
+
+Deliverable: You have caused a real build to fail, read the exact failure line from the Drone UI log panel, fixed the underlying cause, pushed again, and confirmed a fully green build â plus you can state, from the reference table, at least three distinct categories of pipeline failure and their fixes.
+
+Expected Outcomes
+Three working branches (sequential-pipeline, parallel-pipeline, conditional-pipeline), each with a correct, single .drone.yml demonstrating a distinct pipeline design, pushed to GitHub and built by a real, activated Drone CI instance.
+Direct experience reading the Drone UI build list and step logs, using the Drone CLI to list builds and view logs by build number, and distinguishing "skipped due to when filter" from "failed" in build output.
+A deliberately broken and then repaired pipeline run, demonstrating the ability to locate a failing step, read its error output, and confirm recovery after a fix.
+Conclusion
+In this lab you moved beyond writing pipeline YAML in isolation and connected real, branch-specific .drone.yml configurations to a live Drone CI server watching an actual GitHub repository. You built and compared three distinct pipeline shapes â a strict sequential chain, a fan-out/fan-in parallel design, and a conditionally-gated pipeline driven by branch and event triggers â and confirmed their behavior directly in the Drone UI and CLI rather than through simulation. Along the way you learned the practical limits of Drone's single-.drone.yml-per-build model, how to read build numbers and step logs to diagnose a stuck or failing pipeline, and how to trace a real failure from a red X in the UI back to the exact line of broken source code. From here, natural next steps are to add Drone secrets for real deployment credentials, experiment with the promote event for manual production gating, and explore Drone's matrix builds and shared pipeline templates across multiple repositories.
