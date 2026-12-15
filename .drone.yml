@@ -1,56 +1,72 @@
 kind: pipeline
 type: docker
-name: sequential-pipeline
+name: parallel-pipeline
 
 steps:
-  - name: setup-environment
+  - name: setup
     image: alpine:latest
     commands:
-      - echo "Step 1: Setting up environment..."
+      - echo "Initial setup started"
       - date
-
-  - name: install-dependencies
-    image: node:18-alpine
-    commands:
-      - echo "Step 2: Installing dependencies..."
-      - npm install
-    depends_on:
-      - setup-environment
-
-  - name: code-analysis
-    image: node:18-alpine
-    commands:
-      - echo "Step 3: Running code analysis..."
-      - npm run lint
-    depends_on:
-      - install-dependencies
 
   - name: unit-tests
     image: node:18-alpine
     commands:
-      - echo "Step 4: Running unit tests..."
+      - npm install
       - npm test
     depends_on:
-      - code-analysis
+      - setup
 
-  - name: build-application
+  - name: integration-tests
     image: node:18-alpine
     commands:
-      - echo "Step 5: Building application..."
+      - npm install
+      - echo "Simulating integration tests"
+      - sleep 3
+      - echo "Integration tests completed"
+    depends_on:
+      - setup
+
+  - name: security-scan
+    image: node:18-alpine
+    commands:
+      - npm install
+      - npm audit --audit-level moderate || true
+      - echo "Security scan completed"
+    depends_on:
+      - setup
+
+  - name: code-quality
+    image: node:18-alpine
+    commands:
+      - npm install
+      - npm run lint
+    depends_on:
+      - setup
+
+  - name: build
+    image: node:18-alpine
+    commands:
+      - npm install
       - npm run build
+      - echo "Build completed"
     depends_on:
       - unit-tests
+      - integration-tests
+      - security-scan
+      - code-quality
 
-  - name: package-application
+  - name: deploy-staging
     image: alpine:latest
     commands:
-      - echo "Step 6: Packaging application..."
-      - tar -czf app-package.tar.gz dist/
+      - echo "Deploying to staging"
+      - sleep 2
+      - echo "Staging deployment completed"
     depends_on:
-      - build-application
+      - build
 
 trigger:
   branch:
-    - sequential-pipeline
+    - parallel-pipeline
   event:
     - push
