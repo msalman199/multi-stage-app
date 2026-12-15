@@ -1,0 +1,56 @@
+kind: pipeline
+type: docker
+name: sequential-pipeline
+
+steps:
+  - name: setup-environment
+    image: alpine:latest
+    commands:
+      - echo "Step 1: Setting up environment..."
+      - date
+
+  - name: install-dependencies
+    image: node:18-alpine
+    commands:
+      - echo "Step 2: Installing dependencies..."
+      - npm install
+    depends_on:
+      - setup-environment
+
+  - name: code-analysis
+    image: node:18-alpine
+    commands:
+      - echo "Step 3: Running code analysis..."
+      - npm run lint
+    depends_on:
+      - install-dependencies
+
+  - name: unit-tests
+    image: node:18-alpine
+    commands:
+      - echo "Step 4: Running unit tests..."
+      - npm test
+    depends_on:
+      - code-analysis
+
+  - name: build-application
+    image: node:18-alpine
+    commands:
+      - echo "Step 5: Building application..."
+      - npm run build
+    depends_on:
+      - unit-tests
+
+  - name: package-application
+    image: alpine:latest
+    commands:
+      - echo "Step 6: Packaging application..."
+      - tar -czf app-package.tar.gz dist/
+    depends_on:
+      - build-application
+
+trigger:
+  branch:
+    - sequential-pipeline
+  event:
+    - push
