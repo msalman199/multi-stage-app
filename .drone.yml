@@ -1,72 +1,84 @@
 kind: pipeline
 type: docker
-name: parallel-pipeline
+name: conditional-execution
 
 steps:
   - name: setup
     image: alpine:latest
     commands:
-      - echo "Initial setup started"
-      - date
+      - echo "Setup step - always runs"
+      - echo "Branch is ${DRONE_BRANCH}"
+      - echo "Event is ${DRONE_EVENT}"
 
-  - name: unit-tests
+  - name: feature-validation
     image: node:18-alpine
     commands:
+      - echo "Running feature branch validation..."
       - npm install
+      - npm run lint
       - npm test
     depends_on:
       - setup
+    when:
+      branch:
+        - feature/*
 
-  - name: integration-tests
-    image: node:18-alpine
-    commands:
-      - npm install
-      - echo "Simulating integration tests"
-      - sleep 3
-      - echo "Integration tests completed"
-    depends_on:
-      - setup
-
-  - name: security-scan
-    image: node:18-alpine
-    commands:
-      - npm install
-      - npm audit --audit-level moderate || true
-      - echo "Security scan completed"
-    depends_on:
-      - setup
-
-  - name: code-quality
-    image: node:18-alpine
-    commands:
-      - npm install
-      - npm run lint
-    depends_on:
-      - setup
-
-  - name: build
-    image: node:18-alpine
-    commands:
-      - npm install
-      - npm run build
-      - echo "Build completed"
-    depends_on:
-      - unit-tests
-      - integration-tests
-      - security-scan
-      - code-quality
-
-  - name: deploy-staging
+  - name: integration-deployment
     image: alpine:latest
     commands:
-      - echo "Deploying to staging"
-      - sleep 2
-      - echo "Staging deployment completed"
+      - echo "Deploying to integration environment..."
+      - echo "Integration deployment completed"
     depends_on:
-      - build
+      - setup
+    when:
+      branch:
+        - develop
+      event:
+        - push
+
+  - name: production-preparation
+    image: alpine:latest
+    commands:
+      - echo "Preparing for production deployment..."
+      - echo "Production preparation completed"
+    depends_on:
+      - setup
+    when:
+      branch:
+        - main
+      event:
+        - push
+
+  - name: pr-validation
+    image: node:18-alpine
+    commands:
+      - echo "Running pull request validation..."
+      - npm install
+      - npm run lint
+      - npm test
+      - echo "Pull request validation completed"
+    depends_on:
+      - setup
+    when:
+      event:
+        - pull_request
+
+  - name: notify-completion
+    image: alpine:latest
+    commands:
+      - echo "Pipeline finished for branch ${DRONE_BRANCH}, event ${DRONE_EVENT}"
+    depends_on:
+      - feature-validation
+      - integration-deployment
+      - production-preparation
+      - pr-validation
 
 trigger:
   branch:
-    - parallel-pipeline
+    - main
+    - develop
+    - feature/*
+    - conditional-pipeline
   event:
     - push
+    - pull_request
