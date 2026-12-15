@@ -21,7 +21,3 @@ if (require.main === module) {
 }
 
 module.exports = app;
-const unusedVariable = "this will trigger a lint warning, but let's force a real error"
-function broken( {
-  return true
-}
